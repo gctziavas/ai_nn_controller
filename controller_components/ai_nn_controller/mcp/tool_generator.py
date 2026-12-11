@@ -15,6 +15,7 @@ from typing import Dict, Any, List, Type, Callable
 from .tool_registry import MCPToolRegistry, MCPTool
 from ..registry import get_command_schema, get_command_description, get_measurement_schema, get_state_schema
 from ..decorators.agent_controlled import get_app_agent_operations, AgentRequest
+from ..observability import bind_context
 
 
 class MCPToolGenerator:
@@ -440,11 +441,13 @@ class MCPToolGenerator:
             context = copy_context()
 
             def run():
-                observer = getattr(app_class, "obs", None)
-                if observer is None:
-                    return operation(arguments)
-                with observer.observe(f"operation.{operation_name}"):
-                    return operation(arguments)
+                # Commands it sends reach the command policy as the agent's, from this operation
+                with bind_context(agent_op=operation_name):
+                    observer = getattr(app_class, "obs", None)
+                    if observer is None:
+                        return operation(arguments)
+                    with observer.observe(f"operation.{operation_name}"):
+                        return operation(arguments)
 
             try:
                 job = runner.submit(operation_name, lambda: context.run(run))

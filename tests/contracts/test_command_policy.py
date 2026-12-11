@@ -58,8 +58,8 @@ def test_a_policy_that_raises_refuses():
 
 
 def test_origin_comes_from_the_context_the_command_was_queued_in():
-    assert origin_of({}) == {"origin": "app", "operation": None}
-    assert origin_of({"agent_op": "drain"}) == {"origin": "agent", "operation": "drain"}
+    assert origin_of({}) == {"origin": "app", "operation": None, "peer": None}
+    assert origin_of({"agent_op": "drain"}) == {"origin": "agent", "operation": "drain", "peer": None}
 
 
 class _Recorder(CommandPolicy):
@@ -109,7 +109,8 @@ def controller(monkeypatch):
     def send_command(node_id, payload, **kwargs):
         ctrl.sent.append((node_id, json.loads(payload)["set"]))
         ctrl.lineages.append(kwargs.get("lineage_id"))
-        return {"status": "sent"}
+        return {"receipt_id": kwargs.get("correlation_id"), "node_id": node_id,
+                "command_name": kwargs.get("command_name"), "status": "sent"}
 
     ctrl.send_command = send_command
     ctrl.App = App
@@ -202,3 +203,38 @@ def test_an_app_can_hide_its_raw_command_tools_and_set_state():
     assert "Surface_set_state" not in names
     assert {"Surface_get_state", "Surface_get_measurements", "Surface_get_command_result",
             "Surface_list_command_results"} <= names
+
+
+# ---- on uc2: east-west requests, long operations, and the refusal a waiting job gets --------
+
+def test_commands_sent_to_answer_a_peer_request_come_from_the_peer():
+    assert origin_of({"ew_peer": "aic-b", "ew_op": "admit"}) == {
+        "origin": "peer", "operation": "admit", "peer": "aic-b"}
+    # A peer's event is not a request: what the app does about it is its own
+    assert origin_of({"ew_peer": "aic-b", "ew_event": "load"})["origin"] == "app"
+
+
+def test_a_peer_request_reaches_the_policy_with_the_peer(controller):
+    policy = _Recorder()
+    controller.set_policy(policy)
+    with bind_context(ew_peer="aic-b", ew_op="admit"):
+        controller.App.add_command((COMMAND, {"node_id": NODE, "value": {"gain": -1}}))
+
+    controller.process_commands(controller.App())
+
+    assert [(c.origin, c.operation, c.peer) for c in policy.seen] == [("peer", "admit", "aic-b")]
+
+
+def test_a_job_waiting_on_a_refused_command_is_told_why_at_once(controller):
+    from ai_nn_controller.command_results import CommandWaiters
+
+    controller.command_waiters = CommandWaiters()
+    controller.command_waiters.add("cmd-1")
+    controller.set_policy(lambda command: "held by the test")
+    controller.App.add_command((COMMAND, {"node_id": NODE, "value": {"gain": -1}, "command_id": "cmd-1"}))
+
+    controller.process_commands(controller.App())
+
+    result = controller.command_waiters.wait("cmd-1", 0.1)
+    assert (result.status, result.reason) == ("rejected", "held by the test")
+    assert controller.sent == []

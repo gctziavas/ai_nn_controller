@@ -322,15 +322,18 @@ that needs several apps' state.
    The command, as the app queued it (``payload`` is its ``value``).
 ``origin``
    Who asked for it: ``"app"`` (its ``process()`` or a background job), ``"agent"`` (an
-   ``@agent_controlled`` operation, named in ``operation``), or ``"manual"`` (a raw command
-   tool in MCP, or ``POST`` manual control in REST).
+   ``@agent_controlled`` operation, named in ``operation``), ``"peer"`` (a ``@peer_handler``
+   answering a peer AIC's request, or a job it started: the request in ``operation``, the
+   peer in ``peer``), or ``"manual"`` (a raw command tool in MCP, or ``POST`` manual control
+   in REST).
 ``context``
    The observation context the command was queued in (``bind_context``), such as its
    ``lineage_id``.
 
 Return ``None`` (or ``True``) to send the command, and a reason (or ``False``) to refuse it.
 A policy that raises refuses the command. A refused manual command returns
-``{"status": "rejected", "reason": ...}``; a refused queued command is logged
+``{"status": "rejected", "reason": ...}``; ``send_command`` returns a ``rejected`` result with
+the reason; any refused queued command is logged
 (``command_refused``), counted (``aic_commands_refused_total``), and not sent. A plain
 function of a ``PolicyCommand`` works as a policy too, and ``controller.set_policy()``
 replaces it while the controller runs.
