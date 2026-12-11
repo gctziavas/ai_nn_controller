@@ -127,8 +127,11 @@ class EastWestHost:
     """Connects one controller's apps to its endpoint.
 
     ``apps`` maps app names to app classes. ``app_state(name)`` gives an app's
-    state: requests for an app that isn't running are refused at once.
-    ``max_queue`` bounds each app's queue of requests and of events.
+    state: requests for an app that isn't running are refused at once, once
+    the app has been started or stopped (``app_started``, ``app_stopped``).
+    Before that, as the controller comes up, they get no answer, so that a
+    peer's request outlives this AIC restarting. ``max_queue`` bounds each
+    app's queue of requests and of events.
     """
 
     def __init__(
@@ -142,6 +145,7 @@ class EastWestHost:
         self._app_state = app_state
         self._max_queue = max_queue
         self._apps = dict(apps)
+        self._settled: set = set()  # apps started or stopped since the controller came up
         owners: Dict[str, str] = {}
         for app_name, app_class in self._apps.items():
             _prepare(app_class)
@@ -152,7 +156,12 @@ class EastWestHost:
                         f"the peer request '{op}' is handled by two apps: {owners[op]} and {app_name}"
                     )
                 owners[op] = app_name
-                endpoint.handle(op, self._enqueuer(app_name, app_class, op, method), long=long)
+                endpoint.handle(
+                    op,
+                    self._enqueuer(app_name, app_class, op, method),
+                    long=long,
+                    ready=self._readiness(app_name),
+                )
         self.handled_ops = dict(owners)
         self._event_apps = [app for app in self._apps.values() if consumes_peer_events(app)]
         endpoint.on_event(self._deliver_event)
@@ -166,6 +175,12 @@ class EastWestHost:
         self.endpoint.close()
 
     # ---- endpoint side (its threads) ------------------------------------------
+
+    def _readiness(self, app_name: str) -> Callable[[], bool]:
+        def ready() -> bool:
+            return app_name in self._settled or self._app_state(app_name) == "running"
+
+        return ready
 
     def _enqueuer(self, app_name: str, app_class: type, op: str, method: str):
         def enqueue(peer: str, payload: Payload) -> "Future[Optional[Payload]]":
@@ -238,8 +253,13 @@ class EastWestHost:
         else:
             future.set_exception(job.exception or RuntimeError(job.error or "the job failed"))
 
+    def app_started(self, app_class: type) -> None:
+        """Note that an app was started: from now on, while it isn't running, it refuses."""
+        self._settled.add(app_class.u_name)
+
     def app_stopped(self, app_class: type, reason: Optional[str] = None) -> None:
-        """Refuse what an app that stopped will never answer."""
+        """Refuse what an app that stopped will never answer, and what it is asked from now on."""
+        self._settled.add(app_class.u_name)
         refusal = Refused(reason or f"{app_class.u_name} stopped")
         pending = list(app_class.peer_requests)
         app_class.peer_requests.clear()

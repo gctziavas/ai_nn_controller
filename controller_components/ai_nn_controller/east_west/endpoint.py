@@ -118,7 +118,7 @@ class Endpoint:
             dispatch = self._pool.submit
         self._dispatch = dispatch
 
-        self._handlers: Dict[str, Tuple[Handler, bool]] = {}
+        self._handlers: Dict[str, Tuple[Handler, bool, Optional[Callable[[], bool]]]] = {}
         self._status_receivers: List[Callable[[str, Payload], None]] = []
         self._event_receivers: List[Callable[[str, Payload], None]] = []
 
@@ -271,16 +271,26 @@ class Endpoint:
 
     # ---- handling requests --------------------------------------------------
 
-    def handle(self, op: str, handler: Handler, *, long: bool = False) -> None:
+    def handle(
+        self,
+        op: str,
+        handler: Handler,
+        *,
+        long: bool = False,
+        ready: Optional[Callable[[], bool]] = None,
+    ) -> None:
         """Handle requests for ``op``.
 
         ``handler(requesting AIC, payload)`` returns the reply's fields (or None),
         or a Future of them, or raises Refused to refuse. A ``long`` operation is
         acknowledged at once and answered when the handler is done.
+
+        While ``ready()`` is false, requests for ``op`` get no answer at all, as
+        if this AIC weren't up yet: the requester sends them again.
         """
         if not op:
             raise ValueError("an operation needs a name")
-        self._handlers[op] = (handler, long)
+        self._handlers[op] = (handler, long, ready)
 
     # ---- internals ----------------------------------------------------------
 
@@ -425,13 +435,16 @@ class Endpoint:
         source = message["source"]
         key = (source, message.get("idempotency_key") or message.get("correlation_id") or "")
         op = payload.get("op")
-        handler, long = (
-            self._handlers.get(op, (None, False)) if isinstance(op, str) else (None, False)
+        handler, long, ready = (
+            self._handlers.get(op, (None, False, None))
+            if isinstance(op, str)
+            else (None, False, None)
         )
+        not_ready = handler is not None and ready is not None and not ready()
         with self._lock:
             cached = self._replies.get(key)
             running = self._running.get(key)
-            if cached is None and running is None and handler is not None:
+            if cached is None and running is None and handler is not None and not not_ready:
                 self._running[key] = long
         if cached is not None:  # a repeat: the same answer, not handled again
             self._reply(message, cached)
@@ -439,6 +452,11 @@ class Endpoint:
         if running is not None:  # a repeat of one still being handled
             if running:
                 self._reply(message, {"ok": True, "ack": True})
+            return
+        if not_ready:  # no answer: the requester sends it again
+            self._metrics.increment(
+                "aic_ew_handled_total", aic=self.name, op=op, outcome="not_ready"
+            )
             return
         if handler is None:
             self._metrics.increment(

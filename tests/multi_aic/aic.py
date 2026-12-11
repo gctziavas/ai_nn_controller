@@ -14,16 +14,20 @@
   It answers ``enter_off`` (long).
 - planner commits A's corridor as the classroom's fallback, asks B to power
   the classroom off, asks A for an operation it doesn't handle, and waits for
-  B's event.
+  B's event. Then the restart part: once A has gone quiet (the test stops it)
+  it asks A to ``ping``, and once answered asks for a slow ``request_profile``
+  (the test kills A while its job runs).
 
-Each prints one JSON line ``{"scenario": "done", ...}`` with what it saw; the
-test (test_multi_aic.py) checks them.
+Each prints JSON lines ``{"scenario": ...}`` with what it saw; the test
+(test_multi_aic.py) checks them. ``boot`` tells one run of a container from
+the next.
 """
 
 import json
 import os
 import threading
 import time
+import uuid
 
 from ai_nn_controller import (
     AicApp,
@@ -37,10 +41,12 @@ from ai_nn_controller import (
 )
 
 NAME = os.environ["AIC_EW_NAME"]
+BOOT = uuid.uuid4().hex[:8]
 
 
 def report(event, **fields):
-    print(json.dumps({"scenario": event, "aic": NAME, **fields}, default=str), flush=True)
+    line = {"scenario": event, "aic": NAME, "boot": BOOT, **fields}
+    print(json.dumps(line, default=str), flush=True)
 
 
 def outcome(future):
@@ -77,14 +83,21 @@ if NAME == "operator-a":
         @classmethod
         @peer_handler("request_profile", long=True)
         def request_profile(cls, peer, payload):
-            return cls.switch_profile(payload["profile"])
+            return cls.switch_profile(payload["profile"], payload.get("seconds", 2.5))
 
         @classmethod
         @background_job
-        def switch_profile(cls, profile):
-            time.sleep(2.5)
+        def switch_profile(cls, profile, seconds):
+            report("job_started", profile=profile)
+            time.sleep(seconds)
             cls.profile = profile
-            return {"profile": profile, "lineage": current_context().get("lineage_id")}
+            lineage = current_context().get("lineage_id")
+            return {"profile": profile, "lineage": lineage, "boot": BOOT}
+
+        @classmethod
+        @peer_handler("ping")
+        def ping(cls, peer, payload):
+            return {"boot": BOOT}
 
         @classmethod
         @peer_handler("admit")
@@ -181,11 +194,28 @@ elif NAME == "planner":
                     cls.record()
                     cls.step = "wait_for_event"
                 elif cls.step == "wait_for_event" and cls.events:
-                    cls.step = "done"
+                    cls.step = "a_down"
                     report(
                         "done",
                         results=cls.results,
                         events=cls.events,
+                        peers=sorted(cls.peers.known()),
+                    )
+            with bind_context(lineage_id="plan-restart"):
+                if cls.step == "a_down" and known.get("operator-a", 0.0) > 3.0:
+                    cls.ask("ping_while_down", "operator-a", "ping", {}, 60)
+                    report("asked_while_down")
+                elif cls.step == "ping_while_down":
+                    cls.record()
+                    payload = {"profile": "rural", "seconds": 8}
+                    cls.ask("killed_mid_job", "operator-a", "request_profile", payload, 60)
+                elif cls.step == "killed_mid_job":
+                    cls.record()
+                    cls.step = "restarts_done"
+                    restarts = ("ping_while_down", "killed_mid_job")
+                    report(
+                        "restarts_done",
+                        results={k: cls.results[k] for k in restarts},
                         peers=sorted(cls.peers.known()),
                     )
 

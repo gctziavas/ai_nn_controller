@@ -101,7 +101,26 @@ For slow work, return a background ``Job`` (or a ``Future``): the reply is its
 result, or its ``Refused``. Mark the operation ``long=True`` so the peer is
 acknowledged at once and keeps waiting. Each operation is handled by one app
 of the controller. An app that isn't running refuses, and stopping it refuses
-what it hasn't answered yet.
+what it hasn't answered yet; but an app that hasn't been started since its
+controller came up doesn't answer at all, so the peer keeps asking (see
+Restarts).
+
+Restarts
+--------
+
+A request outlives its peer restarting, as long as the peer is back before
+the request's ``timeout``: it is sent again until then, and the new peer
+answers it once its app is started. Until then the request gets no answer
+rather than "stopped".
+
+The new peer doesn't remember what it answered before. An operation it was
+handling when it went down is handled again, so make handlers safe to repeat:
+check the state they would change (a profile already applied, a fallback
+already committed) before changing it. A requester that restarts loses its
+pending requests; ask again.
+
+``tests/multi_aic`` plays this with three AICs in Docker
+(``AIC_DOCKER_TESTS=1 pytest tests/multi_aic``).
 
 Status and Events
 -----------------
@@ -121,4 +140,5 @@ Metrics
 ``aic_ew_messages_total`` (by direction and type), ``aic_ew_requests_total``
 and ``aic_ew_request_seconds`` (the requests this AIC sent, by peer, operation
 and outcome: ``ok``, ``refused``, ``no_reply``), and ``aic_ew_handled_total``
-(the requests it answered, by operation and outcome).
+(the requests it answered, by operation and outcome; ``not_ready`` counts
+those left unanswered as the controller came up).

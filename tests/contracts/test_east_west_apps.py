@@ -192,6 +192,40 @@ def test_an_app_that_is_not_running_refuses_and_a_stop_refuses_what_is_queued(si
     }
 
 
+def test_an_app_not_started_yet_does_not_answer_so_the_request_waits_for_it(site):
+    @app("Ran", jobs=True)
+    class Ran(AicApp):
+        @classmethod
+        @peer_handler("admit")
+        def admit(cls, peer, payload):
+            return {"ues": payload["ues"]}
+
+        @classmethod
+        @peer_handler("enter_off", long=True)
+        def enter_off(cls, peer, payload):
+            return cls.mute()
+
+        @classmethod
+        @background_job
+        def mute(cls):
+            return {"depth": "mute"}
+
+    controller, peer = site(Ran)
+    controller.app_states["Ran"] = "stopped"  # as a controller comes up: never started yet
+
+    admit = peer.request("a", "admit", {"ues": 2}, timeout=3)
+    enter_off = peer.request("a", "enter_off", timeout=3)
+    time.sleep(0.3)  # resent a few times by now
+    assert not admit.done() and not enter_off.done()
+    assert not Ran.peer_requests
+    assert not any(request.acked for request in peer._pending.values())  # not even acked
+
+    controller.update_app_state("Ran", "running")
+
+    assert admit.result(3) == {"ok": True, "ues": 2}
+    assert enter_off.result(3) == {"ok": True, "depth": "mute"}
+
+
 def test_peer_events_reach_the_apps_that_ask_for_them(site):
     @app("Listener")
     class Listener(AicApp):

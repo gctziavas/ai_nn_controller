@@ -413,6 +413,8 @@ class AicController:
             if getattr(app_class, "_job_runner", None) is not None:
                 app_class._job_runner.resume()
             self.app_states[app_name] = "running"
+            if getattr(self, "east_west", None) is not None:
+                self.east_west.app_started(app_class)
             thread = threading.Thread(target=self.__execute, args=[self.aic_app_instances[app_name]], daemon=True)
             thread.start()
             self.app_threads[app_name] = thread
