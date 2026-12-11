@@ -377,11 +377,16 @@ class MCPToolGenerator:
                 **op_info["schema"]
             }
 
-            description = f"{op_info['description']}. App: {app_name} (runs inside process loop)"
-
-            handler = cls._create_agent_handler(
-                app_name, op_name, app_class, manager_class
-            )
+            if op_info.get("long_running"):
+                description = f"{op_info['description']}. App: {app_name} (runs as a background job)"
+                handler = cls._create_long_agent_handler(
+                    app_name, op_name, op_info, app_class, manager_class
+                )
+            else:
+                description = f"{op_info['description']}. App: {app_name} (runs inside process loop)"
+                handler = cls._create_agent_handler(
+                    app_name, op_name, app_class, manager_class
+                )
 
             tool = MCPTool(
                 name=tool_name,
@@ -394,6 +399,69 @@ class MCPToolGenerator:
             tools.append(tool)
 
         return tools
+
+    @classmethod
+    def _create_long_agent_handler(
+        cls,
+        app_name: str,
+        operation_name: str,
+        op_info: Dict[str, Any],
+        app_class: Type,
+        manager_class: Type
+    ) -> Callable:
+        """Create an async handler for a long-running agent operation.
+
+        The handler runs the operation in the app's background-job pool and waits for
+        it up to ``wait_s`` seconds: its result, or past that, its job id.
+        """
+        import asyncio
+        import os
+        from contextvars import copy_context
+
+        operation = op_info["handler"]
+        wait_s = op_info.get("wait_s")
+        if wait_s is None:
+            wait_s = float(os.getenv("AIC_LONG_OPERATION_WAIT_SECONDS", "60"))
+
+        async def handler(arguments: Dict[str, Any]) -> Dict[str, Any]:
+            try:
+                state = manager_class.get_app_state(app_name)
+            except Exception as e:
+                return {"error": f"Cannot check app state: {str(e)}"}
+            if state != "running":
+                return {"error": f"App '{app_name}' is not running (state: {state}). Start the app first."}
+            runner = getattr(app_class, "_job_runner", None)
+            if runner is None:
+                return {"error": f"App '{app_name}' has no job runner yet. Start the app first."}
+            context = copy_context()
+
+            def run():
+                observer = getattr(app_class, "obs", None)
+                if observer is None:
+                    return operation(arguments)
+                with observer.observe(f"operation.{operation_name}"):
+                    return operation(arguments)
+
+            try:
+                job = runner.submit(operation_name, lambda: context.run(run))
+            except RuntimeError as e:
+                return {"error": str(e)}
+            loop = asyncio.get_event_loop()
+            done = await loop.run_in_executor(None, runner.wait, job.id, wait_s)
+            snapshot = runner.get(job.id) or {}
+            if not done:
+                return {
+                    "job_id": job.id,
+                    "state": snapshot.get("state", "running"),
+                    "note": f"Still running after {wait_s:g} s: call {app_name}_get_job "
+                            f"with this job_id for its result.",
+                }
+            if snapshot.get("state") == "succeeded":
+                return {"result": snapshot.get("result"), "job_id": job.id}
+            return {"error": snapshot.get("error") or f"Operation {snapshot.get('state', 'ended')}",
+                    "job_id": job.id}
+
+        return handler
 
     @classmethod
     def _create_agent_handler(

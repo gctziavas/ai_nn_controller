@@ -38,6 +38,10 @@ Note:
     and do not need to be defined in your application class.
 """
 
+import threading
+import uuid
+
+from .command_results import CommandResult
 from .managers.AicManager import AicManager
 
 
@@ -146,6 +150,38 @@ class AicApp:
             - This method runs in a separate thread for each application.
         """
         pass
+
+    @classmethod
+    def send_command(cls, command_name, node_id, value=None, *, timeout=None):
+        """Send a command and wait for its outcome, from a background job or a long-running
+        agent operation; never from ``process()``, which the wait would block.
+
+        The command goes the way of ``add_command``: the controller validates and sends it
+        on the app's next control-loop cycle. Returns a
+        :class:`~ai_nn_controller.command_results.CommandResult` whose ``status`` is
+        ``acknowledged`` or ``nacked`` (the node's answer, with its ``reason`` and
+        ``details``), ``timed_out``, ``sent`` (the node doesn't acknowledge commands, or the
+        app doesn't opt in to acknowledgments), or ``rejected`` (the controller refused to
+        send it; ``reason`` says why). ``timeout`` defaults to the controller's ACK timeout
+        plus three control-loop cycles.
+        """
+        controller = AicManager.controller_instance
+        if controller is None:
+            raise RuntimeError("send_command needs a running AicController")
+        if threading.current_thread() is getattr(controller, "app_threads", {}).get(cls.u_name):
+            raise RuntimeError("send_command waits for the command's outcome: call it from a background "
+                               "job or a long-running operation, not from the control loop")
+        if timeout is None:
+            ack = getattr(cls, "command_ack_timeout_seconds", None) or controller.command_ack_timeout
+            timeout = float(ack) + 3 * float(cls.control_loop_update_time)
+        command_id = str(uuid.uuid4())
+        controller.command_waiters.add(command_id)
+        cls.add_command((command_name, {"node_id": node_id, "value": value or {}, "command_id": command_id}))
+        result = controller.command_waiters.wait(command_id, timeout)
+        if result is None:
+            return CommandResult(command_id, int(node_id), command_name, "timed_out",
+                                 f"No outcome within {timeout:g} s")
+        return result
 
     @classmethod
     def on_command_result(cls, result):

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -54,3 +55,41 @@ def app_consumes_command_results(app_class) -> bool:
         getattr(app_class, "command_acknowledgments", False)
         or "on_command_result" in app_class.__dict__
     ))
+
+
+class CommandWaiters:
+    """Commands an app sent with ``send_command`` and waits on, by command id.
+
+    The controller resolves each one with its terminal result: the node's ACK or NACK, a
+    timeout, ``sent`` for a command nobody acknowledges, or ``rejected`` when the
+    controller refused to send it.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._waiting: dict[str, list] = {}  # command id -> [event, result]
+
+    def add(self, command_id: str) -> None:
+        with self._lock:
+            self._waiting[command_id] = [threading.Event(), None]
+
+    def resolve(self, result: CommandResult) -> bool:
+        """Hand ``result`` to whoever waits on its command; whether anyone did."""
+        with self._lock:
+            entry = self._waiting.get(result.command_id)
+            if entry is None or entry[1] is not None:
+                return False
+            entry[1] = result
+        entry[0].set()
+        return True
+
+    def wait(self, command_id: str, timeout: float) -> CommandResult | None:
+        """The command's result, or None if none came within ``timeout`` seconds."""
+        with self._lock:
+            entry = self._waiting.get(command_id)
+        if entry is None:
+            raise KeyError(command_id)
+        entry[0].wait(timeout)
+        with self._lock:
+            self._waiting.pop(command_id, None)
+        return entry[1]

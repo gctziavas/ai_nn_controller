@@ -129,3 +129,52 @@ produces a serializable snapshot; the completion hook receives the raw result.
 The runner retains up to 100 terminal jobs once pending completion callbacks
 have been drained. Job state and history are process-local and disappear on
 process exit. There is no job-list tool or job REST endpoint.
+
+Long Operations
+---------------
+
+An operation an agent calls may take longer than a few control-loop cycles: it
+sends commands, waits for the nodes' answers and for their effect to show in the
+measurements. ``@agent_controlled(..., long_running=True)`` runs it as a
+background job instead of in the process loop:
+
+.. code-block:: python
+
+   @aic_app(name="RadioApp")
+   class RadioApp(AicApp):
+       command_acknowledgments = True
+
+       @classmethod
+       @agent_controlled(
+           name="mute_cell",
+           description="Mute a cell and wait until its node confirms it",
+           schema={"properties": {"node_id": {"type": "integer"}}, "required": ["node_id"]},
+           long_running=True,
+       )
+       def mute_cell(cls, request):
+           outcome = cls.send_command("SET_CELL_GAIN", request["node_id"], {"gain_db": -200})
+           if outcome.status != "acknowledged":
+               raise RuntimeError(f"not muted: {outcome.status} ({outcome.reason})")
+           return {"muted": True}
+
+Its handler takes ``(cls, request)``: no measurements, since it runs outside the
+loop. The generated MCP tool waits for the job up to ``wait_s`` seconds (default
+``AIC_LONG_OPERATION_WAIT_SECONDS``, else 60) and returns ``{"result": ...}``, or
+``{"error": ...}`` if it raised. Past the wait it returns the job's id and state;
+``RadioApp_get_job`` then gives its result. An app with a long operation gets a
+job pool and ``get_job`` as if it declared a background job.
+
+``cls.send_command(name, node_id, value)`` sends a command the way ``add_command``
+does, and waits for its outcome. It returns a ``CommandResult`` whose ``status`` is:
+
+- ``acknowledged`` or ``nacked``: the node's answer, with its ``reason`` and ``details``;
+- ``timed_out``: no answer within the ACK timeout;
+- ``sent``: nobody acknowledges it (the node doesn't support acknowledgments, or
+  the app didn't opt in), so being sent is its outcome;
+- ``rejected``: the controller refused to send it (a validator, the safety policy,
+  the arbitrator, or an unknown command); ``reason`` says why.
+
+Call it from a background job or a long operation only: the command is sent on the
+app's next control-loop cycle, so waiting in ``process()`` would never end, and it
+raises ``RuntimeError`` there. ``timeout`` defaults to the ACK timeout plus three
+control-loop cycles.
