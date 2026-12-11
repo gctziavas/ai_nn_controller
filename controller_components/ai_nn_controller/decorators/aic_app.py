@@ -9,7 +9,7 @@ from ..managers.AicManager import AicManager
 from ..mcp.tool_generator import MCPToolGenerator
 from ..config import vprint
 from .command_validator import register_app_validators
-from .agent_controlled import register_app_agent_operations
+from .agent_controlled import has_long_running_operations, register_app_agent_operations
 from .background_job import has_background_jobs, validate_background_jobs
 from .peer_handler import collect_peer_handlers
 from ..command_results import app_consumes_command_results
@@ -81,7 +81,8 @@ def aic_app(name):
         cls.command_results = deque()
         cls._agent_handlers = {}
         cls._job_runner = None
-        cls._has_background_jobs = has_background_jobs(cls)
+        # Long-running agent operations run in the same job pool as background jobs
+        cls._has_background_jobs = has_background_jobs(cls) or has_long_running_operations(cls)
 
         # East-west: requests and events from peer AICs, handled on the control
         # loop, and the background jobs started to answer a request.

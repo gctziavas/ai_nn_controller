@@ -171,6 +171,17 @@ class AppJobRunner:
             job = self._jobs.get(job_id)
             return job.as_dict() if job else None
 
+    def wait(self, job_id: str, timeout: Optional[float] = None) -> bool:
+        """Wait up to ``timeout`` seconds for a job to end; whether it has."""
+        with self._lock:
+            future = self._futures.get(job_id)
+            job = self._jobs.get(job_id)
+        if future is None:
+            return job is not None and job.state in {"succeeded", "failed", "cancelled"}
+        ended = threading.Event()
+        future.add_done_callback(lambda _: ended.set())  # at once if it already ended
+        return ended.wait(timeout)
+
     def _trim_history(self) -> None:
         # Do not evict a completion before the control loop has had one chance
         # to call the application's completion hook for it.

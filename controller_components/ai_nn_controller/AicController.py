@@ -18,7 +18,7 @@ from .RegisterAicApp import RegisterAicApp
 from .aic_setup import check_entropy
 from .arbitration import CommandArbitrator
 from .command_receipts import CommandReceiptStore
-from .command_results import CommandResult, app_consumes_command_results
+from .command_results import CommandResult, CommandWaiters, app_consumes_command_results
 from .config import AicConfig, vprint
 from .decorators.command_validator import validate_command
 from .east_west import Endpoint, ZmqBus
@@ -77,6 +77,8 @@ class AicController:
             int(os.getenv("AIC_MAX_COMMAND_RECEIPTS", "1000")),
             int(os.getenv("AIC_COMMAND_RECEIPT_TTL_SECONDS", "3600")),
         )
+        # Commands an app waits on (AicApp.send_command), by command id
+        self.command_waiters = CommandWaiters()
         self.stop_event = threading.Event()
         self.policy_engine = SafetyPolicyEngine()
         self.arbitrator = CommandArbitrator(strategy=os.getenv("AIC_ARBITRATION_STRATEGY", "last_write_wins"))
@@ -326,10 +328,24 @@ class AicController:
         app_class.obs.metrics.increment(
             "aic_command_results_total", node_id=receipt["node_id"], status=receipt["status"]
         )
+        self._resolve_waiter(CommandResult.from_receipt(receipt))
         # The receipt stays queryable; a stopped app does not receive callbacks
         # for commands from its previous run.
         if app_consumes_command_results(app_class) and self.app_states.get(app_name) != "stopped":
             app_class.command_results.append(CommandResult.from_receipt(receipt))
+
+    def _resolve_waiter(self, result):
+        """Hand a command's terminal result to the job waiting on it, if one is."""
+        waiters = getattr(self, "command_waiters", None)
+        if waiters is not None:
+            waiters.resolve(result)
+
+    def _reject(self, app_name, command_id, node_id, command_name, reason):
+        """A command the controller won't send: tell the job waiting on it why."""
+        structured_log("command_rejected", level="WARN", app=app_name, node_id=node_id,
+                       command=command_name, reason=reason)
+        if command_id:
+            self._resolve_waiter(CommandResult(command_id, int(node_id), command_name, "rejected", reason))
 
     def _monitor_command_receipts(self):
         """Expire tracked commands independently of application run state."""
@@ -521,20 +537,30 @@ class AicController:
             value = cmd_data.get("value", {})
             cmd_name_str = cmd_name if isinstance(cmd_name, str) else (cmd_name.name if hasattr(cmd_name, "name") else str(cmd_name))
 
+            # Set by AicApp.send_command, whose caller waits on the outcome
+            command_id = cmd_data.get("command_id")
+
             is_valid, error_msg = validate_command(aic_app.u_name, app_class, cmd_name_str, {"node_id": node_id, **value})
             if not is_valid:
+                self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, error_msg or "invalid command")
                 continue
-            allowed, _ = self.policy_engine.enforce(cmd_name_str)
+            allowed, reason = self.policy_engine.enforce(cmd_name_str)
             if not allowed:
+                self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, reason)
                 continue
-            allowed, _ = self.arbitrator.allow(node_id, cmd_name_str, value)
+            allowed, reason = self.arbitrator.allow(node_id, cmd_name_str, value)
             if not allowed:
+                self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, reason)
                 continue
 
             if has_command(cmd_name_str):
                 payload = execute_command(cmd_name_str, node_id, value)
-                self.send_command(node_id, payload, correlation_id=str(uuid.uuid4()),
-                                  app_name=aic_app.u_name, command_name=cmd_name_str)
+                receipt = self.send_command(node_id, payload, correlation_id=command_id or str(uuid.uuid4()),
+                                            app_name=aic_app.u_name, command_name=cmd_name_str)
+                if receipt["status"] == "sent":  # nobody acknowledges it: sending is its outcome
+                    self._resolve_waiter(CommandResult.from_receipt(receipt))
+            else:
+                self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, f"Unknown command: {cmd_name_str}")
 
     def process_agent_requests(self, aic_app, measurements):
         app_class = AicManager.aic_apps.get(aic_app.u_name)

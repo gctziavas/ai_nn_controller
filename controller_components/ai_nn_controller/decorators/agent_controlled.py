@@ -83,7 +83,8 @@ class AgentRequest:
 _app_agent_operations: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
-def agent_controlled(name: str, description: str, schema: Dict[str, Any]):
+def agent_controlled(name: str, description: str, schema: Dict[str, Any], *,
+                     long_running: bool = False, wait_s: Optional[float] = None):
     """
     Decorator to register a method as an agent-controlled operation.
 
@@ -101,6 +102,14 @@ def agent_controlled(name: str, description: str, schema: Dict[str, Any]):
         name: Operation name (used as MCP tool suffix, e.g., "optimize_gain").
         description: Human-readable description for the MCP tool.
         schema: JSON Schema for the tool's input parameters (properties + required).
+        long_running: Run the operation as a background job instead of in the process
+            loop, for work that takes longer than a few control-loop cycles, such as
+            sending commands and waiting for their outcome (``cls.send_command``). Its
+            handler takes ``(cls, request)``: no measurements, since it runs outside the
+            loop. The MCP call waits for it up to ``wait_s`` seconds and returns its result;
+            past that, the job's id, for ``{AppName}_get_job``.
+        wait_s: How long an MCP call waits for a long-running operation; default
+            ``AIC_LONG_OPERATION_WAIT_SECONDS``, else 60.
 
     Returns:
         Decorator function that marks the method with _agent_operations metadata.
@@ -129,12 +138,27 @@ def agent_controlled(name: str, description: str, schema: Dict[str, Any]):
             "handler": func,
             "description": description,
             "schema": schema,
+            "long_running": long_running,
+            "wait_s": wait_s,
         }
 
         vprint(f"[AgentControlled] Registered operation '{name}'")
         return func
 
     return decorator
+
+
+def _flags(op_info: Dict[str, Any]) -> Dict[str, Any]:
+    return {"long_running": bool(op_info.get("long_running")), "wait_s": op_info.get("wait_s")}
+
+
+def has_long_running_operations(app_class: type) -> bool:
+    """Whether an app declares an operation that runs as a background job."""
+    for attribute in app_class.__dict__.values():
+        function = getattr(attribute, "__func__", attribute)
+        if any(op.get("long_running") for op in getattr(function, "_agent_operations", {}).values()):
+            return True
+    return False
 
 
 def register_app_agent_operations(app_class: type, app_name: str) -> None:
@@ -161,6 +185,7 @@ def register_app_agent_operations(app_class: type, app_name: str) -> None:
                         "handler": attr,
                         "description": op_info["description"],
                         "schema": op_info["schema"],
+                        **_flags(op_info),
                     }
                     vprint(f"[AgentControlled] App '{app_name}': registered operation '{op_name}' (direct)")
 
@@ -170,6 +195,7 @@ def register_app_agent_operations(app_class: type, app_name: str) -> None:
                         "handler": attr,
                         "description": op_info["description"],
                         "schema": op_info["schema"],
+                        **_flags(op_info),
                     }
                     vprint(f"[AgentControlled] App '{app_name}': registered operation '{op_name}' (__func__)")
 
@@ -188,6 +214,7 @@ def register_app_agent_operations(app_class: type, app_name: str) -> None:
                                 "handler": getattr(app_class, attr_name),
                                 "description": op_info["description"],
                                 "schema": op_info["schema"],
+                                **_flags(op_info),
                             }
                             vprint(f"[AgentControlled] App '{app_name}': registered operation '{op_name}' (__dict__)")
             elif callable(attr) and hasattr(attr, '_agent_operations'):
@@ -197,6 +224,7 @@ def register_app_agent_operations(app_class: type, app_name: str) -> None:
                             "handler": attr,
                             "description": op_info["description"],
                             "schema": op_info["schema"],
+                            **_flags(op_info),
                         }
                         vprint(f"[AgentControlled] App '{app_name}': registered operation '{op_name}' (callable)")
         except Exception:
