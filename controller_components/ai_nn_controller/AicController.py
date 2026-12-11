@@ -660,10 +660,11 @@ class AicController:
         # Every way of running the controller gets here, including the API
         # served by uvicorn directly (server.py's lifespan), which skips run().
         self._start_metrics_server()
-        self.__aic_app_setup()
-        self.__set_topics()
+        # East-west first: an app may ask its peers from its first tick.
         if getattr(self, "east_west", None) is not None:
             self.east_west.start()
+        self.__aic_app_setup()
+        self.__set_topics()
         threading.Thread(target=self.read_message, daemon=True).start()
         threading.Thread(target=self._monitor_command_receipts, daemon=True).start()
         if self.command_result_subscriber is not None:
