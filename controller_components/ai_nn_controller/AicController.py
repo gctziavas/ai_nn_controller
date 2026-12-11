@@ -605,6 +605,11 @@ class AicController:
         else:
             self._run_controller_only()
 
+    def _subscribe_command_results(self):
+        """Subscribe to the command results of every node the apps use, by exact id."""
+        for topic in self.topics:
+            self.command_result_subscriber.setsockopt(zmq.SUBSCRIBE, f"{topic};".encode())
+
     def _run_controller_only(self):
         # Every way of running the controller gets here, including the API
         # served by uvicorn directly (server.py's lifespan), which skips run().
@@ -614,8 +619,7 @@ class AicController:
         threading.Thread(target=self.read_message, daemon=True).start()
         threading.Thread(target=self._monitor_command_receipts, daemon=True).start()
         if self.command_result_subscriber is not None:
-            for topic in self.topics:
-                self.command_result_subscriber.setsockopt(zmq.SUBSCRIBE, f"{topic};".encode())
+            self._subscribe_command_results()
             threading.Thread(target=self.read_command_results, daemon=True).start()
         while not self.stop_event.is_set():
             time.sleep(1)
