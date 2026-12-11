@@ -29,11 +29,7 @@ from .helpers.Validator import Validator
 from .jobs import AppJobRunner
 from .managers.AicManager import AicManager
 from .mcp.tool_generator import MCPToolGenerator
-<<<<<<< HEAD
-from .observability import start_metrics_server_from_env, structured_log
-=======
-from .observability import bind_context, current_context, structured_log
->>>>>>> feature/policy-hook
+from .observability import bind_context, current_context, start_metrics_server_from_env, structured_log
 from .plugin_framework import PluginManager, load_plugin_entrypoints, validate_app_plugins
 from .plugins import CapabilityMetadata, PluginRegistry, load_app_entrypoints
 from .protocol import MessageEnvelope, decode_message, encode_message
@@ -43,10 +39,9 @@ from .safety import SafetyPolicyEngine
 
 class AicController:
     def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False,
-<<<<<<< HEAD
                  metrics_host: Optional[str] = None, metrics_port: Optional[int] = None,
                  ew_name: Optional[str] = None, ew_bind: Optional[str] = None,
-                 ew_peers: Optional[List[str]] = None):
+                 ew_peers: Optional[List[str]] = None, policy=None):
         """Set up the controller.
 
         Args:
@@ -64,14 +59,9 @@ class AicController:
                 to; else ``AIC_EW_BIND``, else ``tcp://*:6564``.
             ew_peers: The peers' PUB addresses, such as ``tcp://aic-planner:6564``;
                 else ``AIC_EW_PEERS``, comma-separated.
-=======
-                 policy=None):
-        """Set up the controller.
-
-        Args:
             policy: The command policy (see ``command_policy``): it sees every command,
-                whichever app, agent operation or manual control sent it, and may refuse it.
->>>>>>> feature/policy-hook
+                whichever app, agent operation, peer request or manual control sent it,
+                and may refuse it.
         """
         AicConfig.set_verbose(verbose)
         self.verbose = verbose
@@ -491,11 +481,12 @@ class AicController:
         """Install the command policy (``None`` removes it); see ``command_policy``."""
         self.policy = policy
 
-    def _policy_refusal(self, app_name, node_id, command_name, payload, origin, operation=None, context=None):
+    def _policy_refusal(self, app_name, node_id, command_name, payload, origin, operation=None, context=None,
+                        peer=None):
         """Why the policy refuses a command, or None; a refusal is logged and counted."""
         command = PolicyCommand(app=app_name, node_id=int(node_id), command=command_name,
                                 payload=dict(payload or {}), origin=origin, operation=operation,
-                                context=dict(context or {}))
+                                peer=peer, context=dict(context or {}))
         reason = refusal(getattr(self, "policy", None), command)
         if reason is not None:
             structured_log("command_refused", level="WARN", app=app_name, node_id=node_id,
@@ -590,32 +581,25 @@ class AicController:
             if not allowed:
                 self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, reason)
                 continue
-<<<<<<< HEAD
-            allowed, reason = self.arbitrator.allow(node_id, cmd_name_str, value)
-=======
-            if self._policy_refusal(aic_app.u_name, node_id, cmd_name_str, value,
-                                    context=context, **origin_of(context)) is not None:
+            reason = self._policy_refusal(aic_app.u_name, node_id, cmd_name_str, value,
+                                          context=context, **origin_of(context))
+            if reason is not None:
+                self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, reason)
                 continue
-            allowed, _ = self.arbitrator.allow(node_id, cmd_name_str, value)
->>>>>>> feature/policy-hook
+            allowed, reason = self.arbitrator.allow(node_id, cmd_name_str, value)
             if not allowed:
                 self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, reason)
                 continue
 
             if has_command(cmd_name_str):
                 payload = execute_command(cmd_name_str, node_id, value)
-<<<<<<< HEAD
                 receipt = self.send_command(node_id, payload, correlation_id=command_id or str(uuid.uuid4()),
+                                            lineage_id=context.get("lineage_id"),
                                             app_name=aic_app.u_name, command_name=cmd_name_str)
                 if receipt["status"] == "sent":  # nobody acknowledges it: sending is its outcome
                     self._resolve_waiter(CommandResult.from_receipt(receipt))
             else:
                 self._reject(aic_app.u_name, command_id, node_id, cmd_name_str, f"Unknown command: {cmd_name_str}")
-=======
-                self.send_command(node_id, payload, correlation_id=str(uuid.uuid4()),
-                                  lineage_id=context.get("lineage_id"),
-                                  app_name=aic_app.u_name, command_name=cmd_name_str)
->>>>>>> feature/policy-hook
 
     def process_agent_requests(self, aic_app, measurements):
         app_class = AicManager.aic_apps.get(aic_app.u_name)

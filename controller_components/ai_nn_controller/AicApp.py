@@ -43,11 +43,8 @@ import uuid
 
 from .command_results import CommandResult
 from .managers.AicManager import AicManager
-<<<<<<< HEAD
 from .east_west.peers import Peers
-=======
 from .observability import current_context
->>>>>>> feature/policy-hook
 
 
 class AicApp:
@@ -99,12 +96,11 @@ class AicApp:
     # Populated by AicController.__aic_app_setup — do not set manually.
     plugins: dict = {}
 
-<<<<<<< HEAD
     # The peer AICs (east-west): cls.peers.request(peer, op, payload), status and
     # events. Set by AicController when east-west is configured; until then, using
     # it raises RuntimeError. Answer peers' requests with @peer_handler methods.
     peers: Peers = Peers()
-=======
+
     # The MCP tools the framework generates for the app. An app whose agent operations
     # (@agent_controlled) are the way to act on its nodes can hide the rest:
     # - mcp_command_tools: one tool per command in control_functions, sending it as is
@@ -113,7 +109,6 @@ class AicApp:
     # {App}_get_state, the measurements tool and the command-result tools stay.
     mcp_command_tools: bool = True
     mcp_set_state_tool: bool = True
->>>>>>> feature/policy-hook
 
     @classmethod
     def add_command(cls, command):

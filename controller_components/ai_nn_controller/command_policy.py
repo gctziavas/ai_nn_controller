@@ -7,8 +7,9 @@
 """The controller's command policy: one object that sees every command before it is sent.
 
 An app's ``@command_validator`` sees only that app's commands. A policy sees the commands of
-every app, those an agent operation sends, and those an operator sends by hand through MCP or
-REST (manual control), and may refuse any of them with a reason. Pass it to
+every app, those an agent operation sends, those sent to answer a peer AIC's request
+(east-west), and those an operator sends by hand through MCP or REST (manual control), and may
+refuse any of them with a reason. Pass it to
 ``AicController(policy=...)`` or ``controller.set_policy(...)``:
 
 .. code-block:: python
@@ -34,6 +35,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Union
 ORIGIN_APP = "app"
 ORIGIN_AGENT = "agent"
 ORIGIN_MANUAL = "manual"
+ORIGIN_PEER = "peer"
 
 
 @dataclass(frozen=True)
@@ -45,10 +47,13 @@ class PolicyCommand:
     command: str
     payload: Dict[str, Any]
     # Who asked for it: "app" (its control logic or a background job), "agent" (an
-    # @agent_controlled operation) or "manual" (a raw command tool or the REST API).
+    # @agent_controlled operation), "peer" (a @peer_handler answering a peer AIC's request,
+    # or a job it started) or "manual" (a raw command tool or the REST API).
     origin: str
-    # The agent operation that sent it, when origin is "agent".
+    # The agent operation that sent it (origin "agent"), or the peer's request (origin "peer").
     operation: Optional[str] = None
+    # The peer AIC whose request it answers, when origin is "peer".
+    peer: Optional[str] = None
     # The observation context it was queued in (see ``bind_context``).
     context: Mapping[str, object] = field(default_factory=dict)
 
@@ -67,10 +72,12 @@ Policy = Union[CommandPolicy, Callable[[PolicyCommand], Optional[Union[str, bool
 
 def origin_of(context: Mapping[str, object]) -> Dict[str, Any]:
     """Who queued a command, from the observation context it was queued in."""
+    if context.get("ew_op"):  # bound while a @peer_handler answers a request
+        return {"origin": ORIGIN_PEER, "operation": str(context["ew_op"]), "peer": context.get("ew_peer")}
     operation = context.get("agent_op")
     if operation:
-        return {"origin": ORIGIN_AGENT, "operation": str(operation)}
-    return {"origin": ORIGIN_APP, "operation": None}
+        return {"origin": ORIGIN_AGENT, "operation": str(operation), "peer": None}
+    return {"origin": ORIGIN_APP, "operation": None, "peer": None}
 
 
 def refusal(policy: Optional[Policy], command: PolicyCommand) -> Optional[str]:
