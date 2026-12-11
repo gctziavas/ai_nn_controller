@@ -14,7 +14,11 @@ generated from @aic_app decorated classes.
 from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass, field
 import json
+import time
+import uuid
 from ..config import vprint
+from ..observability import bind_context
+from .call_log import record_call
 
 
 @dataclass
@@ -121,11 +125,16 @@ class MCPToolRegistry:
                 "available_tools": list(cls._tools.keys())
             }
 
-        try:
-            result = await tool.handler(arguments)
-            return {"success": True, "result": result}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        # The call's id is the lineage of everything it causes (see call_log)
+        call_id, started = str(uuid.uuid4()), time.time()
+        with bind_context(mcp_call_id=call_id, lineage_id=call_id):
+            try:
+                response = {"success": True, "result": await tool.handler(arguments)}
+            except Exception as e:
+                response = {"success": False, "error": str(e)}
+        response["call_id"] = call_id
+        record_call(call_id, name, tool.app_name, arguments, response, started)
+        return response
 
     @classmethod
     def call_tool_sync(cls, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -146,24 +155,29 @@ class MCPToolRegistry:
                 "available_tools": list(cls._tools.keys())
             }
 
-        try:
-            # Handler might be sync or async - handle both
-            import asyncio
-            import inspect
+        call_id, started = str(uuid.uuid4()), time.time()
+        with bind_context(mcp_call_id=call_id, lineage_id=call_id):
+            try:
+                # Handler might be sync or async - handle both
+                import asyncio
+                import inspect
 
-            if inspect.iscoroutinefunction(tool.handler):
-                # Run async handler in event loop
-                loop = asyncio.new_event_loop()
-                try:
-                    result = loop.run_until_complete(tool.handler(arguments))
-                finally:
-                    loop.close()
-            else:
-                result = tool.handler(arguments)
+                if inspect.iscoroutinefunction(tool.handler):
+                    # Run async handler in event loop
+                    loop = asyncio.new_event_loop()
+                    try:
+                        result = loop.run_until_complete(tool.handler(arguments))
+                    finally:
+                        loop.close()
+                else:
+                    result = tool.handler(arguments)
 
-            return {"success": True, "result": result}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+                response = {"success": True, "result": result}
+            except Exception as e:
+                response = {"success": False, "error": str(e)}
+        response["call_id"] = call_id
+        record_call(call_id, name, tool.app_name, arguments, response, started)
+        return response
 
     @classmethod
     def clear(cls) -> None:

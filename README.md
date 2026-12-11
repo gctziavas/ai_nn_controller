@@ -684,6 +684,8 @@ For each app, these MCP tools are created:
 | `MyControlApp_set_state` | state | Set app state |
 | `MyControlApp_optimize_gain` | agent_controlled | Run inside process loop (if `@agent_controlled` defined) |
 
+An app can hide its command tools with `mcp_command_tools = False` and `set_state` with `mcp_set_state_tool = False`, so that an agent acts only through its `@agent_controlled` operations.
+
 ---
 
 ## Developing Network Nodes

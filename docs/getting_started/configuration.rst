@@ -207,6 +207,9 @@ The following environment variables are recognised at runtime:
    * - ``AIC_COMMAND_RECEIPT_TTL_SECONDS``
      - ``3600``
      - Retention time for terminal command receipts
+   * - ``AIC_CALL_LOG``
+     - unset
+     - File to append one JSON line per MCP tool call to (see the observability guide)
    * - ``NODE_MAX_PENDING_COMMANDS``
      - ``200``
      - Max pending commands + idempotency cache size on node side

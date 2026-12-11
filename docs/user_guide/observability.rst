@@ -144,6 +144,28 @@ a UUID. This does not promise that every subsequent control-loop callback
 inherits the HTTP request context. Background jobs explicitly copy the context
 present when submitted.
 
+MCP Calls: Lineage and the Call Log
+-----------------------------------
+
+Every MCP tool call gets an id, returned as ``call_id`` next to its result. While the call
+runs, the id is bound as ``lineage_id`` (and ``mcp_call_id``), and it follows what the call
+causes: an ``@agent_controlled`` operation runs on the control loop in the call's context, a
+background job copies it, and ``add_command`` records it with each command. Each command the
+call causes carries the id as its ``lineage_id``: in its envelope to the node, in its receipt
+(``get_command_result``), and in the ``command_egress`` and ``command_refused`` logs.
+
+Set ``AIC_CALL_LOG`` to a file path to append one JSON line per call:
+
+.. code-block:: json
+
+   {"ts": 1765450000.1, "call_id": "6f1c...", "tool": "RanAic_drain_cell", "app": "RanAic",
+    "correlation_id": "...", "arguments": {"cell": "west"}, "ok": true,
+    "result": {"moved_to": {"...": "..."}}, "duration_s": 12.4}
+
+``ok`` is false when the call raised or its result is ``{"error": ...}``. Secrets in arguments
+and results are redacted as in the logs. A call that answers with a job id has that id in its
+result; the job's own commands carry the call's lineage.
+
 Public Helpers and When to Use Them
 ----------------------------------
 

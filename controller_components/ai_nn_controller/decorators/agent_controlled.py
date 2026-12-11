@@ -52,6 +52,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 from ..config import vprint
+from ..observability import current_context
 
 
 @dataclass
@@ -76,6 +77,8 @@ class AgentRequest:
     response: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     event: threading.Event = field(default_factory=threading.Event)
+    # The context it was made in (the MCP call's lineage), restored on the control loop
+    context: Dict[str, object] = field(default_factory=current_context)
 
 
 # Storage for agent operations per app class

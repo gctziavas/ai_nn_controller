@@ -673,6 +673,9 @@ For each app, MCP tools are automatically created:
 - ``{AppName}_{command_name}`` - For each control function
 - ``{AppName}_{operation_name}`` - For each ``@agent_controlled`` operation
 
+An app can hide the command tools (``mcp_command_tools = False``) and ``set_state``
+(``mcp_set_state_tool = False``); see :doc:`../api/mcp`.
+
 Best Practices
 --------------
 

@@ -244,6 +244,26 @@ For every app:
 - ``{AppName}_get_state`` - Get current state
 - ``{AppName}_set_state`` - Set state (running/paused/stopped)
 
+Hiding Generated Tools
+~~~~~~~~~~~~~~~~~~~~~~
+
+An app whose ``@agent_controlled`` operations are the way to act on its nodes can keep an
+agent from going around them. Two class attributes, both ``True`` by default:
+
+- ``mcp_command_tools = False``: no tool per command. Manual control stays on REST
+  (``POST /apps/{name}/control``).
+- ``mcp_set_state_tool = False``: no ``{AppName}_set_state``, so an agent can't pause or stop
+  the app.
+
+``{AppName}_get_state``, the measurement tool, and the command-result tools stay.
+
+.. code-block:: python
+
+   @aic_app(name="RanApp")
+   class RanApp(AicApp):
+       mcp_command_tools = False
+       mcp_set_state_tool = False
+
 Agent-Controlled Tools
 ~~~~~~~~~~~~~~~~~~~~~~
 
