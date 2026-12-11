@@ -16,3 +16,4 @@ from .agent_controlled import (
     get_app_agent_operations,
 )
 from .background_job import background_job
+from .peer_handler import peer_handler

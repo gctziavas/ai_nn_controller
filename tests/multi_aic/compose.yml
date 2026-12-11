@@ -1,0 +1,95 @@
+# Three AICs talking east-west, each with its own Redis, register and node
+# broker, as the default (non-compact) deployment runs them. Run by
+# test_multi_aic.py (AIC_DOCKER_TESTS=1). Nothing is published on the host.
+#
+# Each AIC's own services sit on its own network under the names the framework
+# expects (redis, aic_register, node_msg_broker); the AICs also share the
+# network "east-west", where they reach each other's Inter-AI broker on 6564.
+
+name: aic-east-west-test
+
+x-image: &image
+  image: aic-east-west-test:latest
+  build:
+    context: ../..
+    dockerfile: tests/multi_aic/Dockerfile
+  init: true
+
+x-redis: &redis
+  image: redis:7-alpine
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 2s
+    timeout: 3s
+    retries: 10
+
+x-register: &register
+  <<: *image
+  working_dir: /register
+  command: ["python3", "register.py"]
+
+x-broker: &broker
+  <<: *image
+  working_dir: /node_msg_broker
+  command: ["python3", "node_msg_broker.py"]
+
+services:
+  aic-operator-a:
+    <<: *image
+    environment:
+      AIC_EW_NAME: operator-a
+      AIC_EW_PEERS: tcp://aic-operator-b:6564,tcp://aic-planner:6564
+    networks: [a, east-west]
+    depends_on: [register-a, broker-a]
+  redis-a:
+    <<: *redis
+    networks: {a: {aliases: [redis]}}
+  register-a:
+    <<: *register
+    networks: {a: {aliases: [aic_register]}}
+    depends_on: {redis-a: {condition: service_healthy}}
+  broker-a:
+    <<: *broker
+    networks: {a: {aliases: [node_msg_broker]}}
+
+  aic-operator-b:
+    <<: *image
+    environment:
+      AIC_EW_NAME: operator-b
+      AIC_EW_PEERS: tcp://aic-operator-a:6564,tcp://aic-planner:6564
+    networks: [b, east-west]
+    depends_on: [aic-operator-a, register-b, broker-b]
+  redis-b:
+    <<: *redis
+    networks: {b: {aliases: [redis]}}
+  register-b:
+    <<: *register
+    networks: {b: {aliases: [aic_register]}}
+    depends_on: {redis-b: {condition: service_healthy}}
+  broker-b:
+    <<: *broker
+    networks: {b: {aliases: [node_msg_broker]}}
+
+  aic-planner:
+    <<: *image
+    environment:
+      AIC_EW_NAME: planner
+      AIC_EW_PEERS: tcp://aic-operator-a:6564,tcp://aic-operator-b:6564
+    networks: [p, east-west]
+    depends_on: [aic-operator-a, register-p, broker-p]
+  redis-p:
+    <<: *redis
+    networks: {p: {aliases: [redis]}}
+  register-p:
+    <<: *register
+    networks: {p: {aliases: [aic_register]}}
+    depends_on: {redis-p: {condition: service_healthy}}
+  broker-p:
+    <<: *broker
+    networks: {p: {aliases: [node_msg_broker]}}
+
+networks:
+  a: {}
+  b: {}
+  p: {}
+  east-west: {}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import threading
 import time
@@ -38,6 +38,8 @@ class Job:
     finished_at: Optional[float] = None
     result: Any = None
     error: Optional[str] = None
+    # What the job raised, for the framework (an east-west refusal); not in as_dict().
+    exception: Optional[BaseException] = field(default=None, repr=False, compare=False)
 
     def as_dict(self) -> Dict[str, Any]:
         """Return a serializable snapshot suitable for REST or MCP responses."""
@@ -113,11 +115,12 @@ class AppJobRunner:
         try:
             result = function()
         except Exception as exc:
-            self._finish(job_id, error=f"{type(exc).__name__}: {exc}")
+            self._finish(job_id, error=f"{type(exc).__name__}: {exc}", exception=exc)
         else:
             self._finish(job_id, result=result)
 
-    def _finish(self, job_id: str, result: Any = None, error: Optional[str] = None) -> None:
+    def _finish(self, job_id: str, result: Any = None, error: Optional[str] = None,
+                exception: Optional[BaseException] = None) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             # A stopped app may not publish a late result or call its hook.
@@ -126,6 +129,7 @@ class AppJobRunner:
             job.state = "failed" if error is not None else "succeeded"
             job.result = result
             job.error = error
+            job.exception = exception
             job.finished_at = time.time()
             self._completed.append(job_id)
             self._trim_history()

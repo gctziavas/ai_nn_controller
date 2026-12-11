@@ -39,6 +39,7 @@ Note:
 """
 
 from .managers.AicManager import AicManager
+from .east_west.peers import Peers
 
 
 class AicApp:
@@ -89,6 +90,11 @@ class AicApp:
 
     # Populated by AicController.__aic_app_setup — do not set manually.
     plugins: dict = {}
+
+    # The peer AICs (east-west): cls.peers.request(peer, op, payload), status and
+    # events. Set by AicController when east-west is configured; until then, using
+    # it raises RuntimeError. Answer peers' requests with @peer_handler methods.
+    peers: Peers = Peers()
 
     @classmethod
     def add_command(cls, command):
@@ -160,4 +166,13 @@ class AicApp:
     @classmethod
     def on_job_completed(cls, job):
         """Override to receive a completed background job in the control loop."""
+        pass
+
+    @classmethod
+    def on_peer_event(cls, peer, event):
+        """Receive an event a peer AIC published, in this app's control-loop thread.
+
+        ``event`` is a dict with its ``kind`` and fields.  Defining this method
+        on an app class opts that app in to peer events.
+        """
         pass

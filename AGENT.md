@@ -119,6 +119,7 @@ broker address at registration time — nothing else is hardcoded.
 | 6379 | Redis | Register state |
 | 8000 | AIC Server | REST API + MCP |
 | `AIC_METRICS_PORT` (optional, e.g. 9000) | AIC Server | Prometheus metrics only (`GET /metrics`) |
+| `AIC_EW_BIND` (default 6564, only with `AIC_EW_NAME`) | AIC Server | Inter-AI broker PUB: east-west messages to peer AICs (`docs/user_guide/east_west.rst`) |
 
 ---
 

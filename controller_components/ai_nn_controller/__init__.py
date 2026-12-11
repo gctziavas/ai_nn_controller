@@ -16,6 +16,8 @@ from .decorators.agent_controlled import agent_controlled
 from .decorators.aic_app import aic_app
 from .decorators.background_job import background_job
 from .decorators.command_validator import command_validator
+from .decorators.peer_handler import peer_handler
+from .east_west import EastWestError, NoReply, Refused
 from .jobs import Job
 from .managers.AicManager import AicManager
 from .observability import bind_context, current_context
@@ -55,6 +57,10 @@ __all__ = [
     "command_validator",
     "agent_controlled",
     "background_job",
+    "peer_handler",
+    "EastWestError",
+    "NoReply",
+    "Refused",
     "Job",
     "register_command",
     "register_commands",
