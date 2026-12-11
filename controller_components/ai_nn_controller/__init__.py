@@ -10,6 +10,7 @@ ai_nn_controller Framework
 
 from .AicApp import AicApp
 from .AicController import AicController
+from .command_policy import CommandPolicy, PolicyCommand
 from .command_results import CommandResult
 from .config import AicConfig, vprint
 from .decorators.agent_controlled import agent_controlled
@@ -48,6 +49,8 @@ __all__ = [
     "AicApp",
     "AicController",
     "CommandResult",
+    "CommandPolicy",
+    "PolicyCommand",
     "AicManager",
     "AicConfig",
     "vprint",

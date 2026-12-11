@@ -803,8 +803,8 @@ automatically for each `@aic_app`-decorated class:
 |-----------|-------------|
 | `{AppName}_get_measurements` | Get latest measurements |
 | `{AppName}_get_state` | Get app state |
-| `{AppName}_set_state` | Set app state |
-| `{AppName}_{cmd_lower}` | One tool per command in `control_functions` |
+| `{AppName}_set_state` | Set app state (unless the app sets `mcp_set_state_tool = False`) |
+| `{AppName}_{cmd_lower}` | One tool per command in `control_functions` (unless the app sets `mcp_command_tools = False`) |
 | `{AppName}_{name}` | One tool per `@agent_controlled` method |
 | `{AppName}_get_command_result` | Get a command receipt (apps with control functions) |
 | `{AppName}_list_command_results` | List recent command receipts (apps with control functions) |

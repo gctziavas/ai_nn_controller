@@ -39,6 +39,7 @@ Note:
 """
 
 from .managers.AicManager import AicManager
+from .observability import current_context
 
 
 class AicApp:
@@ -90,6 +91,15 @@ class AicApp:
     # Populated by AicController.__aic_app_setup — do not set manually.
     plugins: dict = {}
 
+    # The MCP tools the framework generates for the app. An app whose agent operations
+    # (@agent_controlled) are the way to act on its nodes can hide the rest:
+    # - mcp_command_tools: one tool per command in control_functions, sending it as is
+    #   (manual control), past the app's own logic;
+    # - mcp_set_state_tool: {App}_set_state, which pauses or stops the app.
+    # {App}_get_state, the measurements tool and the command-result tools stay.
+    mcp_command_tools: bool = True
+    mcp_set_state_tool: bool = True
+
     @classmethod
     def add_command(cls, command):
         """
@@ -116,7 +126,8 @@ class AicApp:
                     }
                 ))
         """
-        cls.send_commands.append(command)
+        # With the context it was queued in: the command policy learns from it who asked
+        cls.send_commands.append((*command[:2], current_context()))
 
     @classmethod
     def process(cls, measurements):

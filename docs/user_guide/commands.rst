@@ -295,6 +295,50 @@ Complete Example
    if __name__ == "__main__":
        AicController(with_api=True).run()
 
+Command Policy
+--------------
+
+An app's ``@command_validator`` sees only that app's commands. A **command policy** is one
+object per controller that sees every command before it is sent, whichever app queued it and
+whoever asked for it, and may refuse it with a reason. Use it for rules that hold across the
+whole controller: a maintenance freeze, a hold on equipment someone is working on, a check
+that needs several apps' state.
+
+.. code-block:: python
+
+   from ai_nn_controller import AicController, CommandPolicy
+
+   class FreezeDuringMaintenance(CommandPolicy):
+       def check(self, command):
+           if command.command == "SET_GAIN" and maintenance_window():
+               return "maintenance window: gains are frozen"
+           return None   # send it
+
+   AicController(with_api=True, policy=FreezeDuringMaintenance()).run()
+
+``check`` receives a ``PolicyCommand``:
+
+``app``, ``node_id``, ``command``, ``payload``
+   The command, as the app queued it (``payload`` is its ``value``).
+``origin``
+   Who asked for it: ``"app"`` (its ``process()`` or a background job), ``"agent"`` (an
+   ``@agent_controlled`` operation, named in ``operation``), or ``"manual"`` (a raw command
+   tool in MCP, or ``POST`` manual control in REST).
+``context``
+   The observation context the command was queued in (``bind_context``), such as its
+   ``lineage_id``.
+
+Return ``None`` (or ``True``) to send the command, and a reason (or ``False``) to refuse it.
+A policy that raises refuses the command. A refused manual command returns
+``{"status": "rejected", "reason": ...}``; a refused queued command is logged
+(``command_refused``), counted (``aic_commands_refused_total``), and not sent. A plain
+function of a ``PolicyCommand`` works as a policy too, and ``controller.set_policy()``
+replaces it while the controller runs.
+
+The policy runs after the app's validators and the safety blocklist, and before the
+arbitrator. It runs on the sending app's control-loop thread, or on the API's for manual
+control: a policy shared by several apps must be thread-safe.
+
 Registry API Reference
 ----------------------
 

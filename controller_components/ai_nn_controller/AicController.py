@@ -16,6 +16,7 @@ import zmq
 from .RegisterAicApp import RegisterAicApp
 from .aic_setup import check_entropy
 from .arbitration import CommandArbitrator
+from .command_policy import PolicyCommand, origin_of, refusal, ORIGIN_MANUAL
 from .command_receipts import CommandReceiptStore
 from .command_results import CommandResult, app_consumes_command_results
 from .config import AicConfig, vprint
@@ -25,7 +26,7 @@ from .helpers.Validator import Validator
 from .jobs import AppJobRunner
 from .managers.AicManager import AicManager
 from .mcp.tool_generator import MCPToolGenerator
-from .observability import structured_log
+from .observability import bind_context, structured_log
 from .plugin_framework import PluginManager, load_plugin_entrypoints, validate_app_plugins
 from .plugins import CapabilityMetadata, PluginRegistry, load_app_entrypoints
 from .protocol import MessageEnvelope, decode_message, encode_message
@@ -34,7 +35,14 @@ from .safety import SafetyPolicyEngine
 
 
 class AicController:
-    def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False):
+    def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False,
+                 policy=None):
+        """Set up the controller.
+
+        Args:
+            policy: The command policy (see ``command_policy``): it sees every command,
+                whichever app, agent operation or manual control sent it, and may refuse it.
+        """
         AicConfig.set_verbose(verbose)
         self.verbose = verbose
         self.with_api = with_api
@@ -52,6 +60,7 @@ class AicController:
         self.stop_event = threading.Event()
         self.policy_engine = SafetyPolicyEngine()
         self.arbitrator = CommandArbitrator(strategy=os.getenv("AIC_ARBITRATION_STRATEGY", "last_write_wins"))
+        self.policy = policy
 
         self.aic_apps = []
         self.aic_app_instances = {}
@@ -395,6 +404,24 @@ class AicController:
         runner = getattr(app_class, "_job_runner", None) if app_class else None
         return runner.get(job_id) if runner else None
 
+    def set_policy(self, policy):
+        """Install the command policy (``None`` removes it); see ``command_policy``."""
+        self.policy = policy
+
+    def _policy_refusal(self, app_name, node_id, command_name, payload, origin, operation=None, context=None):
+        """Why the policy refuses a command, or None; a refusal is logged and counted."""
+        command = PolicyCommand(app=app_name, node_id=int(node_id), command=command_name,
+                                payload=dict(payload or {}), origin=origin, operation=operation,
+                                context=dict(context or {}))
+        reason = refusal(getattr(self, "policy", None), command)
+        if reason is not None:
+            structured_log("command_refused", level="WARN", app=app_name, node_id=node_id,
+                           command=command_name, origin=origin, operation=operation, reason=reason)
+            app_class = AicManager.aic_apps.get(app_name)
+            if app_class is not None and getattr(app_class, "obs", None) is not None:
+                app_class.obs.metrics.increment("aic_commands_refused_total", node_id=node_id, origin=origin)
+        return reason
+
     def send_manual_control(self, app_name: str, node_id: int, command: dict):
         if app_name not in self.aic_app_instances:
             raise ValueError(f"Application {app_name} does not exist")
@@ -414,6 +441,9 @@ class AicController:
 
         allowed, reason = self.policy_engine.enforce(cmd_name or "unknown")
         if not allowed:
+            return {"status": "rejected", "reason": reason, "command": command}
+        reason = self._policy_refusal(app_name, node_id, cmd_name or "unknown", cmd_payload, ORIGIN_MANUAL)
+        if reason is not None:
             return {"status": "rejected", "reason": reason, "command": command}
         allowed, reason = self.arbitrator.allow(node_id, cmd_name or "unknown", cmd_payload)
         if not allowed:
@@ -455,6 +485,8 @@ class AicController:
             command = aic_app.send_commands.popleft()
             cmd_name = command[0]
             cmd_data = command[1]
+            # add_command records the context the command was queued in
+            context = command[2] if len(command) > 2 and isinstance(command[2], dict) else {}
             if not (isinstance(cmd_data, dict) and "node_id" in cmd_data):
                 continue
             node_id = cmd_data.get("node_id")
@@ -466,6 +498,9 @@ class AicController:
                 continue
             allowed, _ = self.policy_engine.enforce(cmd_name_str)
             if not allowed:
+                continue
+            if self._policy_refusal(aic_app.u_name, node_id, cmd_name_str, value,
+                                    context=context, **origin_of(context)) is not None:
                 continue
             allowed, _ = self.arbitrator.allow(node_id, cmd_name_str, value)
             if not allowed:
@@ -496,7 +531,9 @@ class AicController:
                 if handler is None:
                     request.error = f"No handler found for operation {request.operation_name}"
                 else:
-                    request.response = handler(request.arguments, measurements)
+                    # Commands it queues reach the policy as the agent's, from this operation
+                    with bind_context(agent_op=request.operation_name):
+                        request.response = handler(request.arguments, measurements)
             except Exception as e:
                 request.error = str(e)
                 try:

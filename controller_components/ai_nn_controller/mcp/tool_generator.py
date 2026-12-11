@@ -48,7 +48,8 @@ class MCPToolGenerator:
         # Generate control tools from control_functions
         control_tools = cls._generate_control_tools(app_name, app_class, manager_class)
         tools.extend(control_tools)
-        if control_tools:
+        # Commands sent by the app's own operations have results too, raw tools or not
+        if getattr(app_class, 'control_functions', None):
             tools.extend(cls._generate_command_result_tools(app_name, manager_class))
 
         # Generate measurement tool if app has read_measurements
@@ -133,11 +134,11 @@ class MCPToolGenerator:
         app_class: Type,
         manager_class: Type
     ) -> List[MCPTool]:
-        """Generate MCP tools for control functions."""
+        """Generate MCP tools for control functions, unless the app hides them."""
         tools = []
 
         control_functions = getattr(app_class, 'control_functions', {})
-        if not control_functions:
+        if not control_functions or not getattr(app_class, 'mcp_command_tools', True):
             return tools
 
         # Collect all commands and their allowed nodes
@@ -227,6 +228,9 @@ class MCPToolGenerator:
             tool_type="state"
         )
         tools.append(get_state_tool)
+
+        if not getattr(app_class, 'mcp_set_state_tool', True):
+            return tools
 
         # Set state tool
         set_state_tool = MCPTool(
