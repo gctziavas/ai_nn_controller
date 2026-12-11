@@ -11,6 +11,7 @@ from ..config import vprint
 from .command_validator import register_app_validators
 from .agent_controlled import register_app_agent_operations
 from .background_job import has_background_jobs, validate_background_jobs
+from .peer_handler import collect_peer_handlers
 from ..command_results import app_consumes_command_results
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -81,6 +82,13 @@ def aic_app(name):
         cls._agent_handlers = {}
         cls._job_runner = None
         cls._has_background_jobs = has_background_jobs(cls)
+
+        # East-west: requests and events from peer AICs, handled on the control
+        # loop, and the background jobs started to answer a request.
+        cls._peer_handlers = collect_peer_handlers(cls)
+        cls.peer_requests = deque()
+        cls.peer_events = deque()
+        cls._peer_jobs = {}
 
         # Per-class plugins dict — populated by AicController at startup
         # after all plugins have been loaded and validated.

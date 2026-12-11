@@ -10,7 +10,7 @@ import os
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import List, Optional
 
 import zmq
 
@@ -21,6 +21,8 @@ from .command_receipts import CommandReceiptStore
 from .command_results import CommandResult, app_consumes_command_results
 from .config import AicConfig, vprint
 from .decorators.command_validator import validate_command
+from .east_west import Endpoint, ZmqBus
+from .east_west.peers import EastWestHost
 from .enums import *
 from .helpers.Validator import Validator
 from .jobs import AppJobRunner
@@ -36,7 +38,9 @@ from .safety import SafetyPolicyEngine
 
 class AicController:
     def __init__(self, with_api: bool = False, api_host: str = "0.0.0.0", api_port: int = 8000, verbose: bool = False,
-                 metrics_host: Optional[str] = None, metrics_port: Optional[int] = None):
+                 metrics_host: Optional[str] = None, metrics_port: Optional[int] = None,
+                 ew_name: Optional[str] = None, ew_bind: Optional[str] = None,
+                 ew_peers: Optional[List[str]] = None):
         """Set up the controller.
 
         Args:
@@ -48,6 +52,12 @@ class AicController:
                 ``AIC_METRICS_HOST``, else ``0.0.0.0``.
             metrics_port: Port of a listener that serves only ``GET /metrics`` in the
                 Prometheus text format; else ``AIC_METRICS_PORT``. Neither: no listener.
+            ew_name: This AIC's name for east-west messages with peer AICs; else
+                ``AIC_EW_NAME``. Neither: no east-west.
+            ew_bind: Where its Inter-AI broker binds the PUB socket its peers subscribe
+                to; else ``AIC_EW_BIND``, else ``tcp://*:6564``.
+            ew_peers: The peers' PUB addresses, such as ``tcp://aic-planner:6564``;
+                else ``AIC_EW_PEERS``, comma-separated.
         """
         AicConfig.set_verbose(verbose)
         self.verbose = verbose
@@ -57,6 +67,7 @@ class AicController:
         self.metrics_host = metrics_host
         self.metrics_port = metrics_port
         self.metrics_server = None
+        self.east_west = None
 
         self.max_queue_size = int(os.getenv("AIC_MAX_QUEUE_SIZE", "500"))
         self.command_ack_timeout = float(os.getenv("AIC_COMMAND_ACK_TIMEOUT_SECONDS", "5"))
@@ -95,6 +106,13 @@ class AicController:
             Validator.validate_aic_app(aic_app)
             validate_app_plugins(aic_app)
 
+        self._setup_east_west(
+            ew_name or os.getenv("AIC_EW_NAME"),
+            ew_bind or os.getenv("AIC_EW_BIND") or "tcp://*:6564",
+            ew_peers if ew_peers is not None else
+            [p.strip() for p in os.getenv("AIC_EW_PEERS", "").split(",") if p.strip()],
+        )
+
         # Connect every loaded plugin now that validation passed.
         self._connected_plugins = self._connect_plugins()
 
@@ -131,6 +149,27 @@ class AicController:
 
         check_entropy()
         self.connect()
+
+    def _setup_east_west(self, name, bind, peers, bus=None):
+        """Bind this AIC's Inter-AI broker and give the apps ``cls.peers``.
+
+        No ``name``: no east-west. ``bus`` replaces the ZeroMQ broker (tests).
+        """
+        if not name:
+            return
+        endpoint = Endpoint(name, bus if bus is not None else ZmqBus(bind, peers))
+        try:
+            self.east_west = EastWestHost(
+                endpoint,
+                AicManager.aic_apps,
+                lambda app_name: self.app_states.get(app_name, "stopped"),
+                self.max_queue_size,
+            )
+        except Exception:
+            endpoint.close()
+            raise
+        structured_log("east_west_configured", aic=name, bind=bind, peers=list(peers),
+                       handles=sorted(self.east_west.handled_ops))
 
     @staticmethod
     def _connect_plugins():
@@ -383,6 +422,8 @@ class AicController:
                 app_class.command_results.clear()
                 if getattr(app_class, "_job_runner", None) is not None:
                     app_class._job_runner.cancel_all()
+                if getattr(self, "east_west", None) is not None:
+                    self.east_west.app_stopped(app_class)
                 self._fail_pending_agent_requests(
                     app_name,
                     f"App '{app_name}' is stopped. Request cancelled.",
@@ -542,7 +583,10 @@ class AicController:
         runner = getattr(aic_app.__class__, "_job_runner", None)
         if runner is None:
             return
+        east_west = getattr(self, "east_west", None)
         for job in runner.drain_completed():
+            if east_west is not None:
+                east_west.job_completed(aic_app.__class__, job)
             with aic_app.obs.observe("job_completion_callback", job=job.name, state=job.state):
                 aic_app.on_job_completed(job)
 
@@ -563,6 +607,8 @@ class AicController:
                 while aic_app.__class__.command_results:
                     with aic_app.obs.observe("command_result_callback"):
                         aic_app.on_command_result(aic_app.__class__.command_results.popleft())
+                if getattr(self, "east_west", None) is not None:
+                    self.east_west.run_pending(aic_app.__class__)
                 measurements = self.collect_measurements(aic_app)
                 with aic_app.obs.observe("process"):
                     aic_app.process(measurements)
@@ -616,6 +662,8 @@ class AicController:
         self._start_metrics_server()
         self.__aic_app_setup()
         self.__set_topics()
+        if getattr(self, "east_west", None) is not None:
+            self.east_west.start()
         threading.Thread(target=self.read_message, daemon=True).start()
         threading.Thread(target=self._monitor_command_receipts, daemon=True).start()
         if self.command_result_subscriber is not None:
@@ -638,6 +686,9 @@ class AicController:
         for app_class in AicManager.aic_apps.values():
             if getattr(app_class, "_job_runner", None) is not None:
                 app_class._job_runner.shutdown()
+        if getattr(self, "east_west", None) is not None:
+            self.east_west.close()
+            self.east_west = None
         self._disconnect_connected_plugins()
         try:
             if hasattr(self, "consumer"):

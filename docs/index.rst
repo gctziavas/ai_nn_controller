@@ -73,6 +73,7 @@ User Guide
    user_guide/architecture
    user_guide/developing_apps
    user_guide/background_jobs
+   user_guide/east_west
    user_guide/observability
    user_guide/developing_nodes
    user_guide/developing_plugins
