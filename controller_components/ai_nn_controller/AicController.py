@@ -26,7 +26,7 @@ from .helpers.Validator import Validator
 from .jobs import AppJobRunner
 from .managers.AicManager import AicManager
 from .mcp.tool_generator import MCPToolGenerator
-from .observability import bind_context, structured_log
+from .observability import bind_context, current_context, structured_log
 from .plugin_framework import PluginManager, load_plugin_entrypoints, validate_app_plugins
 from .plugins import CapabilityMetadata, PluginRegistry, load_app_entrypoints
 from .protocol import MessageEnvelope, decode_message, encode_message
@@ -235,7 +235,7 @@ class AicController:
             "idempotency_key": idempotency_key or effective_correlation_id, "app_name": app_name,
             "node_id": int(node_id), "command_name": command_name, "status": "pending" if tracked else "sent",
             "delivery_mode": "acknowledged" if tracked else "fire_and_forget", "reason": None,
-            "details": {}, "created_at": now, "updated_at": now,
+            "details": {}, "created_at": now, "updated_at": now, "lineage_id": lineage_id or None,
             "deadline": now + timeout,
         }
         self.command_receipts.create(receipt)
@@ -251,7 +251,8 @@ class AicController:
         wire_payload = encode_message(envelope)
         message = f"{node_id};{wire_payload}"
         self.command_pusher.send_string(message)
-        structured_log("command_egress", node_id=node_id, correlation_id=effective_correlation_id, ack_requested=tracked)
+        structured_log("command_egress", node_id=node_id, correlation_id=effective_correlation_id,
+                       lineage_id=lineage_id or None, ack_requested=tracked)
         if app_class is not None:
             app_class.obs.metrics.increment(
                 "aic_commands_total",
@@ -416,7 +417,8 @@ class AicController:
         reason = refusal(getattr(self, "policy", None), command)
         if reason is not None:
             structured_log("command_refused", level="WARN", app=app_name, node_id=node_id,
-                           command=command_name, origin=origin, operation=operation, reason=reason)
+                           command=command_name, origin=origin, operation=operation, reason=reason,
+                           lineage_id=(context or {}).get("lineage_id"))
             app_class = AicManager.aic_apps.get(app_name)
             if app_class is not None and getattr(app_class, "obs", None) is not None:
                 app_class.obs.metrics.increment("aic_commands_refused_total", node_id=node_id, origin=origin)
@@ -442,7 +444,8 @@ class AicController:
         allowed, reason = self.policy_engine.enforce(cmd_name or "unknown")
         if not allowed:
             return {"status": "rejected", "reason": reason, "command": command}
-        reason = self._policy_refusal(app_name, node_id, cmd_name or "unknown", cmd_payload, ORIGIN_MANUAL)
+        reason = self._policy_refusal(app_name, node_id, cmd_name or "unknown", cmd_payload, ORIGIN_MANUAL,
+                                      context=current_context())
         if reason is not None:
             return {"status": "rejected", "reason": reason, "command": command}
         allowed, reason = self.arbitrator.allow(node_id, cmd_name or "unknown", cmd_payload)
@@ -454,6 +457,7 @@ class AicController:
 
         node_payload = execute_command(cmd_name, node_id, cmd_payload)
         receipt = self.send_command(node_id, node_payload, correlation_id=str(uuid.uuid4()),
+                                    lineage_id=current_context().get("lineage_id"),
                                     app_name=app_name, command_name=cmd_name)
         return {"status": receipt["status"], "command": {"command": cmd_name, "payload": cmd_payload}, "receipt": receipt}
 
@@ -509,6 +513,7 @@ class AicController:
             if has_command(cmd_name_str):
                 payload = execute_command(cmd_name_str, node_id, value)
                 self.send_command(node_id, payload, correlation_id=str(uuid.uuid4()),
+                                  lineage_id=context.get("lineage_id"),
                                   app_name=aic_app.u_name, command_name=cmd_name_str)
 
     def process_agent_requests(self, aic_app, measurements):
@@ -531,8 +536,9 @@ class AicController:
                 if handler is None:
                     request.error = f"No handler found for operation {request.operation_name}"
                 else:
-                    # Commands it queues reach the policy as the agent's, from this operation
-                    with bind_context(agent_op=request.operation_name):
+                    # In the context of the call that made it (its lineage); the commands it
+                    # queues reach the policy as the agent's, from this operation
+                    with bind_context(**{**getattr(request, "context", {}), "agent_op": request.operation_name}):
                         request.response = handler(request.arguments, measurements)
             except Exception as e:
                 request.error = str(e)

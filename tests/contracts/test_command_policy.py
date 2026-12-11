@@ -104,8 +104,11 @@ def controller(monkeypatch):
     ctrl.policy = None
     ctrl.sent = []
 
+    ctrl.lineages = []
+
     def send_command(node_id, payload, **kwargs):
         ctrl.sent.append((node_id, json.loads(payload)["set"]))
+        ctrl.lineages.append(kwargs.get("lineage_id"))
         return {"status": "sent"}
 
     ctrl.send_command = send_command
