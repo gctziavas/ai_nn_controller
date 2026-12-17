@@ -57,11 +57,18 @@ class EastWestError(Exception):
 
 
 class Refused(EastWestError):
-    """A handler raises it to refuse a request; ``call`` raises it on a refusal."""
+    """A handler raises it to refuse a request; ``call`` raises it on a refusal.
 
-    def __init__(self, reason: str, peer: str = "", op: str = ""):
+    ``counter``: the terms on which the handler would accept instead (a counter-offer),
+    e.g. ``{"not_before": <epoch s>}``. They travel in the reply as ``counter``.
+    """
+
+    def __init__(
+        self, reason: str, peer: str = "", op: str = "", counter: Optional[Payload] = None
+    ):
         super().__init__(reason)
         self.reason, self.peer, self.op = reason, peer, op
+        self.counter = dict(counter) if counter else None
 
 
 class NoReply(EastWestError, TimeoutError):
@@ -188,7 +195,8 @@ class Endpoint:
         """Send ``op`` to ``target``. Returns at once with a future.
 
         The future's result is the reply: ``{"ok": True, ...}``, or ``{"ok":
-        False, "reason": ...}`` if the peer refused. It fails with NoReply if no
+        False, "reason": ...}`` if the peer refused (with ``"counter": {...}`` if it
+        made a counter-offer). It fails with NoReply if no
         reply comes within ``timeout`` s. Its callbacks run on the bus's thread,
         so they must return quickly. Cancelling it stops the resends.
         """
@@ -228,7 +236,9 @@ class Endpoint:
         """``request``, waiting for the reply. Raises Refused or NoReply."""
         reply = self.request(target, op, payload, timeout=timeout, lineage_id=lineage_id).result()
         if not reply.get("ok"):
-            raise Refused(reply.get("reason") or f"{target} refused {op}", target, op)
+            raise Refused(
+                reply.get("reason") or f"{target} refused {op}", target, op, reply.get("counter")
+            )
         return reply
 
     # ---- status and events --------------------------------------------------
@@ -513,6 +523,8 @@ class Endpoint:
             reply.pop("ack", None)
         elif isinstance(error, Refused):
             reply, outcome = {"ok": False, "reason": error.reason}, "refused"
+            if error.counter:
+                reply["counter"], outcome = dict(error.counter), "countered"
         else:  # a bug in the handler: the requester still gets an answer
             reply, outcome = {
                 "ok": False,

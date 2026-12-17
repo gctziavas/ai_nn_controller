@@ -138,6 +138,27 @@ def test_refusals_failures_and_unknown_operations_are_answered(make):
     }
 
 
+def test_a_refusal_may_carry_a_counter_offer(make):
+    a, b = make("a"), make("b")
+
+    def counter(peer, payload):
+        raise Refused("an exam in the classroom until 12:00", counter={"not_before": 1200.0})
+
+    b.handle("enter_off", counter)
+
+    assert a.request("b", "enter_off").result(2) == {
+        "ok": False,
+        "reason": "an exam in the classroom until 12:00",
+        "counter": {"not_before": 1200.0},
+    }
+    with pytest.raises(Refused, match="exam") as refused:
+        a.call("b", "enter_off", timeout=2)
+    assert refused.value.counter == {"not_before": 1200.0}
+    assert {dict(k)["outcome"]: v for k, v in counters(b, "aic_ew_handled_total").items()} == {
+        "countered": 2.0
+    }
+
+
 def test_lost_messages_are_sent_again_and_handled_once(bus, make):
     a, b = make("a"), make("b")
     calls = []
